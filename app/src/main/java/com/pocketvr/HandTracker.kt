@@ -1,0 +1,114 @@
+package com.pocketvr
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageFormat
+import android.graphics.Rect
+import android.graphics.YuvImage
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.lifecycle.LifecycleOwner
+import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.vision.core.RunningMode
+import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
+import kotlin.math.hypot
+
+class HandTracker(
+    private val context: Context,
+    private val onGesture: (Boolean) -> Unit
+) {
+    private val executor = Executors.newSingleThreadExecutor()
+    private var landmarker: HandLandmarker? = null
+    @Volatile private var lastPinchAt = 0L
+    @Volatile private var previousPinch = false
+
+    fun bind(provider: ProcessCameraProvider, owner: LifecycleOwner) {
+        val base = BaseOptions.builder().setModelAssetPath("hand_landmarker.task").build()
+        val options = HandLandmarker.HandLandmarkerOptions.builder()
+            .setBaseOptions(base)
+            .setRunningMode(RunningMode.IMAGE)
+            .setNumHands(2)
+            .build()
+        landmarker = HandLandmarker.createFromOptions(context, options)
+
+        val analysis = ImageAnalysis.Builder()
+            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            .build()
+        analysis.setAnalyzer(executor) { image ->
+            try {
+                analyze(image)
+            } catch (_: Exception) {
+                // Drop malformed or late frames; camera analysis must keep flowing.
+            } finally {
+                image.close()
+            }
+        }
+        provider.unbindAll()
+        provider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
+    }
+
+    private fun analyze(proxy: ImageProxy) {
+        val bitmap = proxy.toBitmap()
+        val mpImage = BitmapImageBuilder(bitmap).build()
+        val result = landmarker?.detect(mpImage) ?: return
+        val hand = result.landmarks().firstOrNull()
+        val thumb = hand?.getOrNull(4)
+        val index = hand?.getOrNull(8)
+        val pinch = if (thumb != null && index != null) {
+            hypot(thumb.x() - index.x(), thumb.y() - index.y()) < 0.055f
+        } else false
+
+        val now = System.currentTimeMillis()
+        if (pinch && !previousPinch && now - lastPinchAt > 900L) {
+            lastPinchAt = now
+            onGesture(true)
+        } else if (!pinch && previousPinch) {
+            onGesture(false)
+        }
+        previousPinch = pinch
+        bitmap.recycle()
+    }
+
+    private fun ImageProxy.toBitmap(): Bitmap {
+        val y = planes[0].buffer
+        val u = planes[1].buffer
+        val v = planes[2].buffer
+        val ySize = y.remaining()
+        val uSize = u.remaining()
+        val vSize = v.remaining()
+        val nv21 = ByteArray(ySize + uSize + vSize)
+        y.get(nv21, 0, ySize)
+        val chromaWidth = width / 2
+        val chromaHeight = height / 2
+        var offset = ySize
+        for (row in 0 until chromaHeight) {
+            for (col in 0 until chromaWidth) {
+                val uvIndex = row * planes[1].rowStride + col * planes[1].pixelStride
+                val vIndex = row * planes[2].rowStride + col * planes[2].pixelStride
+                nv21[offset++] = planes[2].buffer.get(vIndex)
+                nv21[offset++] = planes[1].buffer.get(uvIndex)
+            }
+        }
+        val out = ByteArrayOutputStream()
+        YuvImage(nv21, ImageFormat.NV21, width, height, null)
+            .compressToJpeg(Rect(0, 0, width, height), 75, out)
+        val raw = BitmapFactory.decodeByteArray(out.toByteArray(), 0, out.size())
+        val rotation = imageInfo.rotationDegrees
+        if (rotation == 0) return raw
+        val matrix = android.graphics.Matrix().apply { postRotate(rotation.toFloat()) }
+        val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+        raw.recycle()
+        return rotated
+    }
+
+    fun close() {
+        landmarker?.close()
+        executor.shutdown()
+    }
+}
