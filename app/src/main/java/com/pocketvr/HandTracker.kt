@@ -17,7 +17,6 @@ import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
-import kotlin.math.hypot
 
 class HandTracker(
     private val context: Context,
@@ -61,7 +60,7 @@ class HandTracker(
             val thumb = hand?.getOrNull(4)
             val index = hand?.getOrNull(8)
             val pinch = if (thumb != null && index != null) {
-                hypot(thumb.x() - index.x(), thumb.y() - index.y()) < 0.055f
+                ((thumb.x() - index.x()) * (thumb.x() - index.x()) + (thumb.y() - index.y()) * (thumb.y() - index.y())) < 0.003025f
             } else false
 
             val now = System.currentTimeMillis()
