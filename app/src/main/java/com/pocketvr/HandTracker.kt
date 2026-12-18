@@ -44,7 +44,7 @@ class HandTracker(
             try {
                 analyze(image)
             } catch (_: Exception) {
-                // Drop malformed or late frames; camera analysis must keep flowing.
+                // Ignore a malformed frame and continue with the next camera frame.
             } finally {
                 image.close()
             }
@@ -55,50 +55,56 @@ class HandTracker(
 
     private fun analyze(proxy: ImageProxy) {
         val bitmap = proxy.toBitmap()
-        val mpImage = BitmapImageBuilder(bitmap).build()
-        val result = landmarker?.detect(mpImage) ?: return
-        val hand = result.landmarks().firstOrNull()
-        val thumb = hand?.getOrNull(4)
-        val index = hand?.getOrNull(8)
-        val pinch = if (thumb != null && index != null) {
-            hypot(thumb.x() - index.x(), thumb.y() - index.y()) < 0.055f
-        } else false
+        try {
+            val mpImage = BitmapImageBuilder(bitmap).build()
+            val hand = landmarker?.detect(mpImage)?.landmarks()?.firstOrNull()
+            val thumb = hand?.getOrNull(4)
+            val index = hand?.getOrNull(8)
+            val pinch = if (thumb != null && index != null) {
+                hypot(thumb.x() - index.x(), thumb.y() - index.y()) < 0.055f
+            } else false
 
-        val now = System.currentTimeMillis()
-        if (pinch && !previousPinch && now - lastPinchAt > 900L) {
-            lastPinchAt = now
-            onGesture(true)
-        } else if (!pinch && previousPinch) {
-            onGesture(false)
+            val now = System.currentTimeMillis()
+            if (pinch && !previousPinch && now - lastPinchAt > 900L) {
+                lastPinchAt = now
+                onGesture(true)
+            } else if (!pinch && previousPinch) {
+                onGesture(false)
+            }
+            previousPinch = pinch
+        } finally {
+            bitmap.recycle()
         }
-        previousPinch = pinch
-        bitmap.recycle()
     }
 
     private fun ImageProxy.toBitmap(): Bitmap {
-        val y = planes[0].buffer
-        val u = planes[1].buffer
-        val v = planes[2].buffer
-        val ySize = y.remaining()
-        val uSize = u.remaining()
-        val vSize = v.remaining()
-        val nv21 = ByteArray(ySize + uSize + vSize)
-        y.get(nv21, 0, ySize)
-        val chromaWidth = width / 2
-        val chromaHeight = height / 2
-        var offset = ySize
-        for (row in 0 until chromaHeight) {
-            for (col in 0 until chromaWidth) {
-                val uvIndex = row * planes[1].rowStride + col * planes[1].pixelStride
-                val vIndex = row * planes[2].rowStride + col * planes[2].pixelStride
-                nv21[offset++] = planes[2].buffer.get(vIndex)
-                nv21[offset++] = planes[1].buffer.get(uvIndex)
+        val yPlane = planes[0]
+        val uPlane = planes[1]
+        val vPlane = planes[2]
+        val yBuffer = yPlane.buffer.duplicate()
+        val uBuffer = uPlane.buffer.duplicate()
+        val vBuffer = vPlane.buffer.duplicate()
+        val nv21 = ByteArray(width * height * 3 / 2)
+        var output = 0
+
+        for (row in 0 until height) {
+            val rowStart = row * yPlane.rowStride
+            for (col in 0 until width) nv21[output++] = yBuffer.get(rowStart + col)
+        }
+        for (row in 0 until height / 2) {
+            val uRow = row * uPlane.rowStride
+            val vRow = row * vPlane.rowStride
+            for (col in 0 until width / 2) {
+                nv21[output++] = vBuffer.get(vRow + col * vPlane.pixelStride)
+                nv21[output++] = uBuffer.get(uRow + col * uPlane.pixelStride)
             }
         }
-        val out = ByteArrayOutputStream()
+
+        val jpeg = ByteArrayOutputStream()
         YuvImage(nv21, ImageFormat.NV21, width, height, null)
-            .compressToJpeg(Rect(0, 0, width, height), 75, out)
-        val raw = BitmapFactory.decodeByteArray(out.toByteArray(), 0, out.size())
+            .compressToJpeg(Rect(0, 0, width, height), 72, jpeg)
+        val raw = BitmapFactory.decodeByteArray(jpeg.toByteArray(), 0, jpeg.size())
+            ?: error("Could not decode camera frame")
         val rotation = imageInfo.rotationDegrees
         if (rotation == 0) return raw
         val matrix = android.graphics.Matrix().apply { postRotate(rotation.toFloat()) }
