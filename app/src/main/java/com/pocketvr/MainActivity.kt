@@ -1,7 +1,6 @@
 package com.pocketvr
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.Sensor
@@ -17,18 +16,17 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.LifecycleOwner
 import android.opengl.GLSurfaceView
 
-class MainActivity : Activity(), SensorEventListener {
+class MainActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var glView: GLSurfaceView
     private lateinit var renderer: VrRenderer
     private lateinit var sensorManager: SensorManager
     private lateinit var root: LinearLayout
-    private lateinit var appStrip: HorizontalScrollView
     private lateinit var status: TextView
     private var handTracker: HandTracker? = null
     private var rotation = FloatArray(16)
@@ -58,7 +56,7 @@ class MainActivity : Activity(), SensorEventListener {
             setBackgroundColor(0xCC07152C.toInt())
         }
         val title = TextView(this).apply {
-            text = "POCKET VR  •  CARDboard MODE"
+            text = "POCKET VR  •  CARDBOARD MODE"
             textSize = 16f
             setTextColor(0xFF65D9FF.toInt())
         }
@@ -73,7 +71,7 @@ class MainActivity : Activity(), SensorEventListener {
         root.addView(header, LinearLayout.LayoutParams(-1, -2))
         root.addView(glView, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        appStrip = HorizontalScrollView(this).apply {
+        val appStrip = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             setBackgroundColor(0xEE08152B.toInt())
         }
@@ -117,11 +115,10 @@ class MainActivity : Activity(), SensorEventListener {
             row.addView(button, params)
         }
         if (apps.isEmpty()) {
-            val empty = TextView(this).apply {
+            row.addView(TextView(this).apply {
                 text = "Приложения не найдены"
                 setTextColor(0xFFFFFFFF.toInt())
-            }
-            row.addView(empty)
+            })
         }
     }
 
@@ -140,7 +137,7 @@ class MainActivity : Activity(), SensorEventListener {
                         }
                     }
                 }
-                handTracker?.bind(provider, this as LifecycleOwner)
+                handTracker?.bind(provider, this)
             } catch (e: Exception) {
                 status.text = "HAND TRACKING: unavailable"
                 Toast.makeText(this, "Камера недоступна: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
@@ -182,5 +179,11 @@ class MainActivity : Activity(), SensorEventListener {
             renderer.setHeadRotation(rotation.clone())
         }
     }
+
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+
+    override fun onDestroy() {
+        handTracker?.close()
+        super.onDestroy()
+    }
 }
